@@ -1,4 +1,10 @@
-name: Deploy site.zip to GitHub Pages
+name: Deploy site from zip to GitHub Pages
+
+# Upload a new .zip to the repo root and push to main. The workflow:
+#   1. unzips the newest zip into site/ (replacing the previous site completely)
+#   2. deletes every zip from the repo root and commits that change
+#   3. deploys site/ to GitHub Pages
+# Pushes without a zip simply redeploy the existing site/ folder.
 
 on:
   push:
@@ -6,7 +12,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write   # needed to commit the extracted site and remove the zips
   pages: write
   id-token: write
 
@@ -23,25 +29,64 @@ jobs:
     steps:
       - name: Check out repo
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history so we can tell which zip is newest
 
-      - name: Unzip site.zip
+      - name: Replace site with newest zip, then delete the zips
         run: |
           set -euo pipefail
-          test -f site.zip || { echo "site.zip not found in repo root"; exit 1; }
-          rm -rf _site && mkdir _site
-          unzip -q site.zip -d _site
-          # If the zip wraps everything in one top-level folder, flatten it
-          if [ ! -f _site/index.html ] && [ "$(find _site -mindepth 1 -maxdepth 1 | wc -l)" -eq 1 ]; then
-            inner="$(find _site -mindepth 1 -maxdepth 1 -type d)"
-            if [ -n "$inner" ]; then
+          shopt -s nullglob nocaseglob
+          zips=(*.zip)
+
+          if [ ${#zips[@]} -gt 0 ]; then
+            # newest zip = most recently committed one
+            newest=""; newest_ts=-1
+            for z in "${zips[@]}"; do
+              ts="$(git log -1 --format=%ct -- "$z" 2>/dev/null || echo 0)"
+              ts="${ts:-0}"
+              if [ "$ts" -ge "$newest_ts" ]; then newest="$z"; newest_ts="$ts"; fi
+            done
+            echo "Using $newest (found ${#zips[@]} zip file(s); the rest are ignored and deleted)"
+
+            rm -rf _tmp && mkdir _tmp
+            unzip -q "$newest" -d _tmp
+            rm -rf _tmp/__MACOSX
+            find _tmp -name '.DS_Store' -delete
+
+            # If the zip wraps everything in one top-level folder, flatten it
+            if [ ! -f _tmp/index.html ] && [ "$(find _tmp -mindepth 1 -maxdepth 1 | wc -l)" -eq 1 ] \
+               && [ -d "$(find _tmp -mindepth 1 -maxdepth 1)" ]; then
+              inner="$(find _tmp -mindepth 1 -maxdepth 1 -type d)"
               shopt -s dotglob
-              mv "$inner"/* _site/
+              mv "$inner"/* _tmp/
               rmdir "$inner"
+              shopt -u dotglob
             fi
+            test -f _tmp/index.html || { echo "::error::index.html missing from $newest"; exit 1; }
+
+            # Replace the old site entirely, so files removed from the zip disappear too
+            rm -rf site
+            mv _tmp site
+            touch site/.nojekyll
+
+            # Delete all zips from the repo and commit the new site
+            git rm -q --ignore-unmatch -- "${zips[@]}"
+            rm -f -- "${zips[@]}"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A site
+            if git diff --cached --quiet; then
+              echo "No changes to commit"
+            else
+              git commit -q -m "Deploy site from $newest and remove zip(s) [skip ci]"
+              git push
+            fi
+          else
+            echo "No zip in repo root; redeploying existing site/"
           fi
-          test -f _site/index.html || { echo "index.html missing from site.zip"; exit 1; }
-          touch _site/.nojekyll
-          echo "Deploying:"; find _site -type f | sort
+
+          test -f site/index.html || { echo "::error::No site/index.html and no zip to build it from"; exit 1; }
+          echo "Deploying:"; find site -type f | sort
 
       - name: Configure Pages
         uses: actions/configure-pages@v5
@@ -49,7 +94,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: _site
+          path: site
 
       - name: Deploy to GitHub Pages
         id: deployment
