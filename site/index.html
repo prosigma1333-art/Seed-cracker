@@ -1,0 +1,548 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Nether Bedrock Cracker</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#f6f5f1;--fg:#1d1d1b;--mut:#6a6a64;--card:#fff;--bd:#d8d6cc;--ac:#b4412b;--acfg:#fff;--code:#efede5}
+@media (prefers-color-scheme:dark){:root{--bg:#161514;--fg:#eceae3;--mut:#9b988d;--card:#1f1e1c;--bd:#35332f;--ac:#e0694f;--acfg:#1a0a06;--code:#11100f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:820px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:1.5rem;margin:0 0 4px}
+p.sub{color:var(--mut);margin:0 0 16px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px;margin:12px 0}
+label{display:block;font-size:.85rem;color:var(--mut);margin:8px 0 3px}
+textarea,input{width:100%;background:var(--code);color:var(--fg);border:1px solid var(--bd);border-radius:8px;padding:8px;font:13px/1.4 ui-monospace,Menlo,Consolas,monospace}
+textarea{min-height:170px;resize:vertical}
+.row{display:flex;gap:10px;flex-wrap:wrap}.row>div{flex:1;min-width:120px}
+button{background:var(--ac);color:var(--acfg);border:0;border-radius:8px;padding:9px 14px;font:600 14px system-ui;cursor:pointer;margin:8px 8px 0 0}
+button.sec{background:transparent;color:var(--fg);border:1px solid var(--bd)}
+button:disabled{opacity:.45;cursor:default}
+.tabs{display:flex;gap:6px;flex-wrap:wrap}.tabs button{margin:0}
+.tabs button.on{background:var(--ac);color:var(--acfg)}.tabs button:not(.on){background:transparent;color:var(--fg);border:1px solid var(--bd)}
+pre{background:var(--code);border:1px solid var(--bd);border-radius:8px;padding:10px;overflow-x:auto;white-space:pre-wrap;word-break:break-word;font:12.5px/1.45 ui-monospace,Menlo,Consolas,monospace;margin:8px 0 0;min-height:60px}
+progress{width:100%;height:14px;margin-top:10px;accent-color:var(--ac)}
+.hide{display:none}.note{font-size:.85rem;color:var(--mut)}
+</style>
+</head>
+<body>
+<main>
+<h1>Nether Bedrock Cracker</h1>
+<p class="sub">Recover a Minecraft <b>Java Edition 1.18+</b> world’s structure seed (low 48 bits) from Nether bedrock. Everything runs locally in your browser.</p>
+
+<div class="card">
+  <label for="cells">Cells — one per line: <code>x y z [B|N]</code> &nbsp;(B = bedrock, N = solid non-bedrock; floor y 1–4, roof y 123–126; best layers are y=4 and y=123)</label>
+  <textarea id="cells" spellcheck="false"></textarea>
+  <button class="sec" id="loadEx">Load example</button>
+  <button class="sec" id="loadFile">Open .txt…</button><input type="file" id="file" class="hide" accept=".txt,text/plain">
+  <div class="note" id="cellInfo"></div>
+</div>
+
+<div class="tabs" id="tabs">
+  <button data-t="crack" class="on">Crack</button><button data-t="check">Check seed</button>
+  <button data-t="predict">Predict map</button><button data-t="selftest">Self-test</button>
+</div>
+
+<div class="card" id="p-crack">
+  <div class="row">
+    <div><label>Threads</label><input id="threads" type="number" min="1" max="64"></div>
+    <div><label>KL from (advanced)</label><input id="klFrom" type="number" value="0" min="0"></div>
+    <div><label>KL to (advanced)</label><input id="klTo" type="number" value="16777216" max="16777216"></div>
+  </div>
+  <p class="note">A full search covers 2²⁴ key halves and takes roughly a minute or two on a multi-core machine (and stops early once a match is certain). You need at least ~48 bits of information (about 21 bedrock cells at y=4/y=123); the page tells you how many bits your cells carry.</p>
+  <button id="go">Start cracking</button><button class="sec" id="stop" disabled>Stop</button>
+  <progress id="prog" value="0" max="1" class="hide"></progress>
+  <div class="note" id="progTxt"></div>
+</div>
+
+<div class="card hide" id="p-check">
+  <label>World seed</label><input id="chkSeed" placeholder="e.g. 123456789 or -4172144997902289642">
+  <button id="doCheck">Does this seed match my cells?</button>
+</div>
+
+<div class="card hide" id="p-predict">
+  <div class="row"><div><label>World seed</label><input id="prSeed"></div><div><label>x0</label><input id="prX" type="number" value="0"></div><div><label>z0</label><input id="prZ" type="number" value="0"></div></div>
+  <button id="doPredict">Show 16×16 floor &amp; roof maps</button>
+</div>
+
+<div class="card hide" id="p-selftest">
+  <p class="note">Simulates a world, generates 12 floor and 12 roof bedrock cells, then searches a small window around the true key to confirm the cracker recovers the seed.</p>
+  <button id="doSelf">Run self-test</button>
+</div>
+
+<div class="card"><b>Output</b><pre id="out">Ready.</pre></div>
+</main>
+
+<script id="core">
+'use strict';
+// Port of NetherBedrockCracker.java (Minecraft Java Edition 1.18+). Slow paths use BigInt, the hot loop uses int32 math.
+const A = 0x5DEECE66Dn, C = 0xBn, MASK48 = (1n << 48n) - 1n, MASK24 = 0xFFFFFF;
+function modInv(a, m) {
+  let r0 = m, r1 = ((a % m) + m) % m, t0 = 0n, t1 = 1n;
+  while (r1) { const q = r0 / r1; [r0, r1] = [r1, r0 - q * r1]; [t0, t1] = [t1, t0 - q * t1]; }
+  return ((t0 % m) + m) % m;
+}
+const A_INV = modInv(A, 1n << 48n);
+const AL = 0xECE66D, AH = 0x5DE;
+const AL_INV = Number(modInv(BigInt(AL), 1n << 24n));
+function javaHash(s) { let h = 0; for (let i = 0; i < s.length; i++) h = (Math.imul(31, h) + s.charCodeAt(i)) | 0; return h; }
+const FLOOR_NAME = 'minecraft:bedrock_floor', ROOF_NAME = 'minecraft:bedrock_roof';
+const FLOOR_HASH48 = BigInt.asUintN(48, BigInt(javaHash(FLOOR_NAME)));
+const ROOF_HASH48 = BigInt.asUintN(48, BigInt(javaHash(ROOF_NAME)));
+
+function mthGetSeed(x, y, z) {
+  let l = BigInt(Math.imul(x, 3129871)) ^ BigInt.asIntN(64, BigInt(z) * 116129781n) ^ BigInt(y);
+  l = BigInt.asIntN(64, l * l * 42317861n + l * 11n);
+  return l >> 16n;
+}
+function legacyNextLong(ctor) {
+  let s = (ctor ^ A) & MASK48;
+  s = (s * A + C) & MASK48; const hi = Number(BigInt.asIntN(32, s >> 16n));
+  s = (s * A + C) & MASK48; const lo = Number(BigInt.asIntN(32, s >> 16n));
+  return BigInt.asIntN(64, (BigInt(hi) << 32n) + BigInt(lo));
+}
+const factoryF0 = (worldSeed) => legacyNextLong(worldSeed);
+const factoryF1 = (f0, name) => legacyNextLong(BigInt(javaHash(name)) ^ f0);
+function cellK(f1, x, y, z) {
+  const m = mthGetSeed(x, y, z) ^ f1;
+  let s = (m ^ A) & MASK48;
+  s = (s * A + C) & MASK48;
+  return Number(s >> 24n);
+}
+const lerp = (t, a, b) => a + t * (b - a);
+const inverseLerp = (v, a, b) => (v - a) / (b - a);
+const gradient = (roof, y) => roof ? lerp(inverseLerp(y, 122, 127), 1.0, 0.0) : lerp(inverseLerp(y, 0, 5), 1.0, 0.0);
+function isBedrock(roof, y, k) {
+  const f = Math.fround(Math.fround(k) * Math.fround(5.9604645E-8));
+  if (!roof) { if (y <= 0) return true; if (y >= 5) return false; return f < gradient(false, y); }
+  if (y >= 127) return true; if (y <= 122) return false; return !(f < gradient(true, y));
+}
+class Cell {
+  constructor(x, y, z, bedrock) {
+    this.x = x; this.y = y; this.z = z; this.bedrock = bedrock;
+    if (y >= 1 && y <= 4) this.roof = false;
+    else if (y >= 123 && y <= 126) this.roof = true;
+    else throw new Error('y=' + y + ' carries no information (use y 1..4 or 123..126)');
+    const cnt = Math.ceil(gradient(this.roof, y) * 16777216.0);
+    const gradTrue = this.roof ? !bedrock : bedrock;
+    this.lo = gradTrue ? 0 : cnt;
+    this.hi = gradTrue ? cnt : (1 << 24);
+    this.w = this.hi - this.lo;
+    const g = mthGetSeed(x, y, z) & MASK48;
+    this.gL = Number(g & 0xFFFFFFn); this.gH = Number(g >> 24n);
+  }
+  bits() { return -Math.log(this.w / 16777216.0) / Math.log(2); }
+  toString() { return this.x + ' ' + this.y + ' ' + this.z + (this.bedrock ? ' B' : ' N'); }
+}
+function parseCells(text) {
+  const cells = [], warnings = [], seen = new Set();
+  text.split(/\r?\n/).forEach((raw, i) => {
+    let line = raw; const h = line.indexOf('#'); if (h >= 0) line = line.slice(0, h); line = line.trim();
+    if (!line) return;
+    const p = line.split(/[\s,]+/);
+    if (p.length < 3) throw new Error('line ' + (i + 1) + ': need x y z [B|N]');
+    const x = parseInt(p[0], 10), y = parseInt(p[1], 10), z = parseInt(p[2], 10);
+    if ([x, y, z].some(Number.isNaN)) throw new Error('line ' + (i + 1) + ': x y z must be integers');
+    const b = p.length < 4 || p[3].toUpperCase() === 'B';
+    if (p.length >= 4 && !b && p[3].toUpperCase() !== 'N') throw new Error('line ' + (i + 1) + ': 4th column must be B or N');
+    const key = x + ',' + y + ',' + z;
+    if (seen.has(key)) { warnings.push('duplicate cell ignored (line ' + (i + 1) + ')'); return; }
+    seen.add(key);
+    try { cells.push(new Cell(x, y, z, b)); } catch (e) { throw new Error('line ' + (i + 1) + ': ' + e.message); }
+  });
+  return { cells, warnings };
+}
+function matches(worldSeed, cells) {
+  const f0 = factoryF0(worldSeed), fF = factoryF1(f0, FLOOR_NAME), fR = factoryF1(f0, ROOF_NAME);
+  for (const c of cells) if (isBedrock(c.roof, c.y, cellK(c.roof ? fR : fF, c.x, c.y, c.z)) !== c.bedrock) return false;
+  return true;
+}
+function invertNextLongLow48(low48) {
+  const lo = Number(BigInt.asIntN(32, low48 & 0xFFFFFFFFn));
+  const hi16 = Number((((low48 >> 32n) & 0xFFFFn) + (lo < 0 ? 1n : 0n)) & 0xFFFFn);
+  const top = (BigInt(lo) & 0xFFFFFFFFn) << 16n;
+  let a1 = ((top - C) * A_INV) & MASK48;
+  const out = [];
+  for (let t = 0; t < 65536; t++, a1 = (a1 + A_INV) & MASK48) {
+    if (Number((a1 >> 16n) & 0xFFFFn) !== hi16) continue;
+    const a0 = ((a1 - C) * A_INV) & MASK48;
+    out.push((a0 ^ A) & MASK48);
+  }
+  return out;
+}
+function resolveKey(key48, roof, all, found) {
+  const f1low = (key48 ^ A) & MASK48;
+  const hash48 = roof ? ROOF_HASH48 : FLOOR_HASH48;
+  for (const r48 of invertNextLongLow48(f1low)) {
+    const f0low = (r48 ^ hash48) & MASK48;
+    for (const s48 of invertNextLongLow48(f0low)) if (matches(s48, all)) found.add(s48);
+  }
+}
+function X(L) { return (Math.floor((L * AL + 11) / 16777216) + L * AH) % 16777216; }
+function keyOf(worldSeed, roof) {
+  const f1 = factoryF1(factoryF0(worldSeed), roof ? ROOF_NAME : FLOOR_NAME);
+  return (f1 ^ A) & MASK48;
+}
+let B = 8, BLOCK = 256, BMASK = 255, EMAX = 255 * (AH + 1);
+function setB(b) { B = b; BLOCK = 1 << b; BMASK = BLOCK - 1; EMAX = BMASK * (AH + 1); }
+/** Pick the block size 2^b that minimises scan + expand cost for the searched surface (ws = cell widths, ascending). */
+function chooseB(ws) {
+  const N = 16777216, n = ws.length; let best = 8, bc = Infinity;
+  for (let b = 5; b <= 12; b++) {
+    const em = ((1 << b) - 1) * (AH + 1), p = ws.map(w => Math.min(1, (w + em) / N)), w0 = p[0] * N;
+    let surv = w0; for (let i = 1; i < n; i++) surv *= p[i];
+    const c = (N >> b) * (w0 * (n > 1 ? 1.3 : 1) + surv * (1 << b) * 1.6 + n * (1 << b) * 6);
+    if (c < bc) { bc = c; best = b; }
+  }
+  return best;
+}
+const M24 = 0xFFFFFF, P24 = 16777216, AIL = Number(A_INV & 0xFFFFFFn), AIH = Number(A_INV >> 24n);
+const AI32 = ((AIH & 0xFF) << 24 | AIL) | 0;
+const VT = new Uint32Array(256), VI = new Uint8Array(256), UT = new Int32Array(256);
+(() => { const o = [...Array(256).keys()].sort((a, b) => (Math.imul(AI32, a) >>> 0) - (Math.imul(AI32, b) >>> 0));
+  o.forEach((v, i) => { VT[i] = Math.imul(AI32, v) >>> 0; VI[i] = v; }); for (let u = 0; u < 256; u++) UT[u] = Math.imul(AI32, 256 * u); })();
+let rH = 0, rL = 0, oH = 0, oL = 0;
+function lcg(h, l) { const p = l * AL + 11; rL = p % P24; rH = (Math.floor(p / P24) + (Math.imul(h, AL) & M24) + (Math.imul(l, AH) & M24)) & M24; }
+function mulInv(h, l) { const p = l * AIL; rL = p % P24; rH = (Math.floor(p / P24) + (Math.imul(h, AIL) & M24) + (Math.imul(l, AIH) & M24)) & M24; }
+/** low 48 bits of new LegacyRandomSource(ctor).nextLong(), ctor given as 24-bit halves -> oH,oL */
+function nextLongLow48(cH, cL) {
+  lcg(cH ^ AH, cL ^ AL); const s1h = rH, s1l = rL; lcg(s1h, s1l);
+  const hi16 = (((s1h & 0xFF) << 8) | (s1l >>> 16)) & 0xFFFF, lo32 = ((rH << 8) | (rL >>> 16)) | 0, lu = lo32 >>> 0;
+  const h16 = (hi16 - (lo32 < 0 ? 1 : 0)) & 0xFFFF; oH = (h16 << 8) | (lu >>> 24); oL = lu & M24;
+}
+/** int32 version of invertNextLongLow48: all ctor seeds (as [H,L] halves) whose nextLong has these low 48 bits. ~2^8 steps instead of 2^16. */
+function invFast(tH, tL, out) {
+  const lo = (((tH & 0xFF) << 24) | tL) | 0, lu = lo >>> 0, hi16 = ((tH >>> 8) + (lo < 0 ? 1 : 0)) & 0xFFFF;
+  let h = lu >>> 8, l = (lu & 0xFF) << 16; l -= 11; if (l < 0) { l += P24; h = (h - 1) & M24; }
+  mulInv(h, l); const aH = rH, aL = rL, c = ((((aH & 0xFF) << 24) | aL) - (hi16 << 16)) | 0;
+  for (let u = 0; u < 256; u++) {
+    const Lw = (-(c + UT[u])) >>> 0; let lo2 = 0, hi2 = 256;
+    while (lo2 < hi2) { const m = (lo2 + hi2) >> 1; if (VT[m] < Lw) lo2 = m + 1; else hi2 = m; }
+    for (let k = 0; k < 256; k++) {
+      const j = (lo2 + k) & 255; if (((VT[j] - Lw) >>> 0) >= 65536) break;
+      const t = 256 * u + VI[j], p = aL + t * AIL, s1l = p % P24, s1h = (aH + Math.floor(p / P24) + (Math.imul(t, AIH) & M24)) & M24;
+      let bl = s1l - 11, bh = s1h; if (bl < 0) { bl += P24; bh = (bh - 1) & M24; }
+      mulInv(bh, bl); out.push((rH ^ AH) & M24, (rL ^ AL) & M24);
+    }
+  }
+  return out;
+}
+const h48 = (n) => { const v = BigInt.asUintN(48, BigInt(javaHash(n))); return [Number(v >> 24n), Number(v & 0xFFFFFFn)]; };
+/** Surface key -> world seeds (low 48), verified against the cells of the OTHER surface. */
+function resolveFast(S, kh, kl, seeds) {
+  const r1 = invFast((kh ^ AH) & M24, (kl ^ AL) & M24, []);
+  for (let a = 0; a < r1.length; a += 2) {
+    const f0h = r1[a] ^ S.hsH, f0l = r1[a + 1] ^ S.hsL, r2 = invFast(f0h, f0l, []);
+    for (let b = 0; b < r2.length; b += 2) {
+      let ok = true;
+      if (S.on) {
+        nextLongLow48(S.hoH ^ f0h, S.hoL ^ f0l); const KH = (oH ^ AH) & M24, KL = (oL ^ AL) & M24;
+        for (let i = 0; i < S.on; i++) {
+          const k = (X(S.oGL[i] ^ KL) + Math.imul(AL, S.oGH[i] ^ KH)) & M24;
+          if (((k - S.oLo[i]) >>> 0) >= S.oW[i]) { ok = false; break; }
+        }
+      }
+      if (ok) seeds.add((BigInt(r2[b]) << 24n) | BigInt(r2[b + 1]));
+    }
+  }
+}
+function prepare(arr, roof, b) {
+  setB(b);
+  const all = arr.map(a => new Cell(a[0], a[1], a[2], a[3]));
+  const cs = all.filter(c => c.roof === roof).sort((a, b) => a.w - b.w), oc = all.filter(c => c.roof !== roof);
+  const n = cs.length, on = oc.length, [hsH, hsL] = h48(roof ? ROOF_NAME : FLOOR_NAME), [hoH, hoL] = h48(roof ? FLOOR_NAME : ROOF_NAME);
+  const S = { all, roof, n, on, hsH, hsL, hoH, hoL, gL: new Int32Array(n), gH: new Int32Array(n), lo: new Int32Array(n), w: new Int32Array(n),
+              loW: new Int32Array(n), wW: new Int32Array(n), cb: new Int32Array(n), cx: new Int32Array(n * BLOCK), keys: [],
+              oGL: Int32Array.from(oc, c => c.gL), oGH: Int32Array.from(oc, c => c.gH), oLo: Int32Array.from(oc, c => c.lo), oW: Int32Array.from(oc, c => c.w) };
+  cs.forEach((c, i) => {
+    S.gL[i] = c.gL; S.gH[i] = c.gH; S.lo[i] = c.lo; S.w[i] = c.w;
+    S.loW[i] = (c.lo - EMAX) & MASK24; S.wW[i] = Math.min(c.w + EMAX, 1 << 24);
+  });
+  return S;
+}
+function expand(S, klBlock, kh, klFrom, klTo) {
+  const { n, gH, lo, w, cx } = S;
+  for (let d = 0; d < BLOCK; d++) {
+    const kl = klBlock | d;
+    if (kl < klFrom || kl >= klTo) continue;
+    let ok = true;
+    for (let i = 0; i < n; i++) {
+      const v = (cx[i * BLOCK + d] + Math.imul(AL, gH[i] ^ kh)) & MASK24;
+      if (((v - lo[i]) >>> 0) >= w[i]) { ok = false; break; }
+    }
+    if (ok) S.keys.push([kh, kl]);
+  }
+}
+function scan(S, klBlock, klFrom, klTo) {
+  const { n, gH, loW, wW, cb } = S, AL_ = 0xECE66D, ALI = AL_INV | 0, M = 0xFFFFFF;   // local consts: much faster than script-level ones
+  const w0 = wW[0], g0 = gH[0];
+  let y = Math.imul(ALI, (loW[0] - cb[0]) | 0) & M;
+  const c1 = n > 1 ? cb[1] : 0, g1 = n > 1 ? gH[1] : 0, l1 = n > 1 ? loW[1] : 0, m1 = n > 1 ? wW[1] - 1 : M;
+  const c2 = n > 2 ? cb[2] : 0, g2 = n > 2 ? gH[2] : 0, l2 = n > 2 ? loW[2] : 0, m2 = n > 2 ? wW[2] - 1 : M;
+  const c3 = n > 3 ? cb[3] : 0, g3 = n > 3 ? gH[3] : 0, l3 = n > 3 ? loW[3] : 0, m3 = n > 3 ? wW[3] - 1 : M;
+  const c4 = n > 4 ? cb[4] : 0, g4 = n > 4 ? gH[4] : 0, l4 = n > 4 ? loW[4] : 0, m4 = n > 4 ? wW[4] - 1 : M;
+  for (let t = 0; t < w0; t++, y = (y + ALI) & M) {
+    const kh = g0 ^ y;
+    if (n > 1 && ((c1 + Math.imul(AL_, g1 ^ kh) - l1) & M) > m1) continue;
+    if (n > 2 && ((c2 + Math.imul(AL_, g2 ^ kh) - l2) & M) > m2) continue;
+    if (n > 3 && ((c3 + Math.imul(AL_, g3 ^ kh) - l3) & M) > m3) continue;
+    if (n > 4 && ((c4 + Math.imul(AL_, g4 ^ kh) - l4) & M) > m4) continue;
+    let ok = true;
+    for (let i = 5; i < n; i++) {
+      if (((cb[i] + Math.imul(AL_, gH[i] ^ kh) - loW[i]) & M) >= wW[i]) { ok = false; break; }
+    }
+    if (ok) expand(S, klBlock, kh, klFrom, klTo);
+  }
+}
+/** Scan blocks [b0,b1) of 2^B KL values each; returns {hits, seeds:Set<BigInt>} */
+function runChunk(S, b0, b1, klFrom, klTo) {
+  S.keys = [];
+  for (let blk = b0; blk < b1; blk++) {
+    const klBlock = blk << B;
+    for (let i = 0; i < S.n; i++) {
+      S.cb[i] = X((S.gL[i] & ~BMASK) ^ klBlock);
+      for (let d = 0; d < BLOCK; d++) S.cx[i * BLOCK + d] = X(S.gL[i] ^ (klBlock | d));
+    }
+    scan(S, klBlock, klFrom, klTo);
+  }
+  const seeds = new Set();
+  for (const [kh, kl] of S.keys) resolveFast(S, kh, kl, seeds);
+  return { hits: S.keys.length, seeds };
+}
+function describeSeeds(set) {
+  if (!set.size) return 'No seed matched. Check coordinates, or the data may be from a modified world.';
+  const out = [];
+  for (const s48 of [...set].sort((a, b) => (a < b ? -1 : 1))) {
+    out.push('STRUCTURE SEED (low 48 bits): ' + s48 + '   (0x' + s48.toString(16) + ')');
+    out.push('  The top 16 bits of the world seed cannot be seen in Nether bedrock; 65,536 world seeds share this.');
+    out.push('  If the seed was typed as a number under ~2.8e14:   ' + s48 + '  or  ' + (s48 - (1n << 48n)));
+    for (const a0xA of invertNextLongLow48(s48)) {
+      let s = (a0xA ^ A) & MASK48;
+      s = (s * A + C) & MASK48; const hi = Number(BigInt.asIntN(32, s >> 16n));
+      s = (s * A + C) & MASK48; const lo = Number(BigInt.asIntN(32, s >> 16n));
+      out.push('  If the seed box was left blank (random seed):      ' + BigInt.asIntN(64, (BigInt(hi) << 32n) + BigInt(lo)));
+    }
+    out.push('');
+  }
+  out.push('Verify candidates with /seed in-game, or compare a Nether/Overworld map (e.g. Chunkbase) to your world.');
+  return out.join('\n');
+}
+function predictText(seed, x0, z0) {
+  const f0 = factoryF0(seed), fF = factoryF1(f0, FLOOR_NAME), fR = factoryF1(f0, ROOF_NAME);
+  const out = [];
+  for (let layer = 0; layer < 2; layer++) {
+    const roof = layer === 1, y = roof ? 123 : 4;
+    out.push('y=' + y + ' (' + (roof ? 'roof' : 'floor') + ')   # = bedrock, . = not bedrock   x ' + x0 + '..' + (x0 + 15) + ' (left→right), z ' + z0 + '..' + (z0 + 15) + ' (top→bottom)');
+    for (let z = z0; z < z0 + 16; z++) {
+      let row = '';
+      for (let x = x0; x < x0 + 16; x++) row += isBedrock(roof, y, cellK(roof ? fR : fF, x, y, z)) ? '#' : '.';
+      out.push(row);
+    }
+    out.push('');
+  }
+  return out.join('\n');
+}
+function checkText(seed, cells) {
+  const f0 = factoryF0(seed), fF = factoryF1(f0, FLOOR_NAME), fR = factoryF1(f0, ROOF_NAME);
+  let bad = 0; const out = [];
+  for (const c of cells) {
+    const pred = isBedrock(c.roof, c.y, cellK(c.roof ? fR : fF, c.x, c.y, c.z));
+    if (pred !== c.bedrock) { bad++; out.push('MISMATCH at ' + c + '  (seed predicts ' + (pred ? 'bedrock' : 'not bedrock') + ')'); }
+  }
+  out.push(bad === 0 ? 'All ' + cells.length + ' cells match seed ' + seed : bad + ' of ' + cells.length + ' cells do NOT match.');
+  return out.join('\n');
+}
+
+</script>
+<script id="glue" type="text/plain">
+let S = null;
+onmessage = (e) => {
+  const m = e.data;
+  if (m.type === 'init') { S = prepare(m.cells, m.roof, m.b); postMessage({ type: 'ready' }); }
+  else if (m.type === 'run') {
+    const r = runChunk(S, m.b0, m.b1, m.klFrom, m.klTo);
+    postMessage({ type: 'done', b0: m.b0, b1: m.b1, hits: r.hits, seeds: [...r.seeds].map(String) });
+  }
+};
+
+</script>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const EXAMPLE = `# x y z   (all bedrock)
+-11 4 11
+-6 4 16
+-5 4 -9
+-16 4 16
+15 4 0
+4 4 -1
+18 4 3
+-19 4 -5
+23 4 1
+-24 4 12
+11 4 22
+-11 4 18
+-17 123 5
+-4 123 16
+-10 123 22
+12 123 -2
+5 123 17
+-13 123 21
+15 123 -8
+17 123 -14
+11 123 9
+-12 123 -10
+6 123 -20
+9 123 -8`;
+$('threads').value = Math.max(1, navigator.hardwareConcurrency || 4);
+$('cells').value = EXAMPLE;
+let pool = null;
+const out = (t) => { $('out').textContent = t; };
+const addOut = (t) => { $('out').textContent += '\n' + t; };
+
+// tabs
+$('tabs').addEventListener('click', (e) => {
+  const t = e.target.dataset && e.target.dataset.t; if (!t) return;
+  for (const b of $('tabs').children) b.classList.toggle('on', b.dataset.t === t);
+  for (const k of ['crack', 'check', 'predict', 'selftest']) $('p-' + k).classList.toggle('hide', k !== t);
+});
+$('loadEx').onclick = () => { $('cells').value = EXAMPLE; info(); };
+$('loadFile').onclick = () => $('file').click();
+$('file').onchange = async (e) => { const f = e.target.files[0]; if (f) { $('cells').value = await f.text(); info(); } };
+$('cells').addEventListener('input', info);
+
+function getCells() { return parseCells($('cells').value); }
+function bitsOf(cells) {
+  let fb = 0, rb = 0, fn = 0, rn = 0;
+  for (const c of cells) { if (c.roof) { rb += c.bits(); rn++; } else { fb += c.bits(); fn++; } }
+  return { fb, rb, fn, rn };
+}
+function info() {
+  try {
+    const { cells } = getCells(), b = bitsOf(cells), tot = b.fb + b.rb;
+    $('cellInfo').textContent = cells.length + ' cells: ' + b.fn + ' floor (' + b.fb.toFixed(1) + ' bits), ' + b.rn + ' roof (' + b.rb.toFixed(1) + ' bits), total ' + tot.toFixed(1) + ' of 48 needed.';
+  } catch (e) { $('cellInfo').textContent = 'Parse problem: ' + e.message; }
+}
+info();
+
+function parseSeed(s) {
+  s = s.trim(); if (!/^-?\d+$/.test(s)) throw new Error('Seed must be an integer');
+  return BigInt.asIntN(64, BigInt(s));
+}
+
+// ---- worker pool ----
+function workerURL() {
+  const src = $('core').textContent + '\n' + $('glue').textContent;
+  return URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+}
+function fmt(s) { s = Math.max(0, Math.round(s)); return Math.floor(s / 3600) + 'h' + String(Math.floor(s / 60) % 60).padStart(2, '0') + 'm' + String(s % 60).padStart(2, '0') + 's'; }
+
+/** Runs the search; resolves to {seeds:Set<BigInt>, hits, aborted} */
+function runSearch(cells, roof, klFrom, klTo, threads, onProgress, stopFirst) {
+  return new Promise((resolve) => {
+    const b = chooseB(cells.filter(c => c.roof === roof).map(c => c.w).sort((p, q) => p - q));
+    const bFrom = klFrom >>> b, bTo = Math.ceil(klTo / (1 << b)), total = bTo - bFrom, CH = Math.max(1, 1 << (11 - b));
+    let nextB = bFrom, doneB = 0, hits = 0, alive = 0, finished = false;
+    const seeds = new Set(), t0 = performance.now(), url = workerURL();
+    const arr = cells.map(c => [c.x, c.y, c.z, c.bedrock]);
+    const ws = [];
+    const finish = (aborted) => {
+      if (finished) return; finished = true;
+      ws.forEach(w => w.terminate()); URL.revokeObjectURL(url); pool = null;
+      resolve({ seeds, hits, aborted });
+    };
+    pool = { stop: () => finish(true) };
+    const feed = (w) => {
+      if (nextB >= bTo) { if (--alive === 0) finish(false); return; }
+      const b0 = nextB; nextB = Math.min(bTo, nextB + CH);
+      w.postMessage({ type: 'run', b0, b1: nextB, klFrom, klTo });
+    };
+    for (let i = 0; i < threads; i++) {
+      const w = new Worker(url); ws.push(w); alive++;
+      w.onmessage = (e) => {
+        const m = e.data;
+        if (m.type === 'ready') feed(w);
+        else if (m.type === 'done') {
+          doneB += m.b1 - m.b0; hits += m.hits; m.seeds.forEach(s => seeds.add(BigInt(s)));
+          onProgress(doneB / total, (performance.now() - t0) / 1000, hits, seeds.size);
+          if (stopFirst && seeds.size) return finish(false);
+          feed(w);
+        }
+      };
+      w.onerror = (e) => { out('Worker error: ' + (e.message || e)); finish(true); };
+      w.postMessage({ type: 'init', cells: arr, roof, b });
+    }
+  });
+}
+
+// ---- crack ----
+$('go').onclick = async () => {
+  try {
+    const { cells, warnings } = getCells();
+    const b = bitsOf(cells), tot = b.fb + b.rb;
+    if (!cells.length) throw new Error('No usable cells.');
+    const klFrom = parseInt($('klFrom').value, 10), klTo = Math.min(1 << 24, parseInt($('klTo').value, 10));
+    const threads = Math.max(1, parseInt($('threads').value, 10) || 1);
+    const roof = b.fn === 0 || (b.rn > 0 && b.rb > b.fb);
+    const surf = cells.filter(c => c.roof === roof), lead = Math.min(...surf.map(c => c.w));
+    const lines = warnings.map(w => 'warning: ' + w);
+    lines.push('Cells: ' + b.fn + ' floor (' + b.fb.toFixed(1) + ' bits), ' + b.rn + ' roof (' + b.rb.toFixed(1) + ' bits), total ' + tot.toFixed(1) + ' bits of the 48 needed.');
+    lines.push(tot < 48 ? 'WARNING: under 48 bits - expect roughly ' + Math.round(Math.pow(2, 48 - tot)) + ' matching seeds. Add more cells.'
+                        : 'Expected number of false matches: about ' + Math.pow(2, 48 - tot).toFixed(4));
+    lines.push('Searching the ' + (roof ? 'roof' : 'floor') + ' (' + surf.length + ' cells), ~' + ((klTo - klFrom) * lead).toExponential(2) + ' inner steps, ' + threads + ' threads.');
+    out(lines.join('\n'));
+    $('go').disabled = true; $('stop').disabled = false; $('prog').classList.remove('hide');
+    const res = await runSearch(cells, roof, klFrom, klTo, threads, (f, el, h, s) => {
+      $('prog').value = f;
+      $('progTxt').textContent = (f * 100).toFixed(2) + '%  elapsed ' + fmt(el) + '  eta ' + (f > 0 ? fmt(el / f - el) : '?') + '  key hits ' + h + '  seeds ' + s;
+    }, tot >= 54);
+    $('go').disabled = false; $('stop').disabled = true;
+    if (res.aborted) { addOut('\nStopped. Seeds found so far: ' + res.seeds.size); if (res.seeds.size) addOut(describeSeeds(res.seeds)); }
+    else addOut('\n' + describeSeeds(res.seeds));
+  } catch (e) { out('Error: ' + e.message); $('go').disabled = false; $('stop').disabled = true; }
+};
+$('stop').onclick = () => { if (pool) pool.stop(); };
+$('doCheck').onclick = () => { try { out(checkText(parseSeed($('chkSeed').value), getCells().cells)); } catch (e) { out('Error: ' + e.message); } };
+$('doPredict').onclick = () => { try { out(predictText(parseSeed($('prSeed').value), parseInt($('prX').value, 10), parseInt($('prZ').value, 10))); } catch (e) { out('Error: ' + e.message); } };
+
+// ---- self-test ----
+$('doSelf').onclick = async () => {
+  try {
+    $('doSelf').disabled = true;
+    let s0 = 12345; const rnd = () => { s0 = (Math.imul(s0, 1664525) + 1013904223) >>> 0; return s0 >>> 8; };
+    out('[1] nextLong inversion round trip…');
+    for (let i = 0; i < 100; i++) {
+      const s = BigInt.asUintN(64, (BigInt(rnd()) << 40n) ^ (BigInt(rnd()) << 16n) ^ BigInt(rnd()));
+      if (!invertNextLongLow48(legacyNextLong(s) & MASK48).includes(s & MASK48)) throw new Error('inversion lost the seed');
+    }
+    addOut('    ok');
+    addOut('[2] end-to-end: simulated world, 12 floor + 12 roof bedrock cells, window around the true key');
+    const world = BigInt.asIntN(64, (BigInt(rnd()) << 40n) ^ (BigInt(rnd()) << 16n) ^ BigInt(rnd()));
+    const f0 = factoryF0(world), fF = factoryF1(f0, FLOOR_NAME), fR = factoryF1(f0, ROOF_NAME);
+    const all = [];
+    for (const r of [false, true]) {
+      const y = r ? 123 : 4; let have = 0;
+      while (have < 12) {
+        const x = rnd() % 64 - 32, z = rnd() % 64 - 32;
+        if (!isBedrock(r, y, cellK(r ? fR : fF, x, y, z))) continue;
+        if (all.some(c => c.x === x && c.y === y && c.z === z)) continue;
+        all.push(new Cell(x, y, z, true)); have++;
+      }
+    }
+    if (!matches(world, all)) throw new Error('forward model disagrees with itself');
+    const klTrue = Number(keyOf(world, false) & BigInt(MASK24));
+    const from = Math.max(0, klTrue - 2000), to = Math.min(1 << 24, klTrue + 2000);
+    const t0 = performance.now();
+    const res = await runSearch(all, false, from, to, Math.max(1, parseInt($('threads').value, 10) || 1), () => {});
+    const s48 = world & MASK48;
+    addOut('    searched ' + (to - from) + ' KL values in ' + ((performance.now() - t0) / 1000).toFixed(1) + 's; true structure seed ' + s48 + ' found: ' + res.seeds.has(s48) + ' (candidates: ' + res.seeds.size + ')');
+    if (!res.seeds.has(s48)) throw new Error('true seed not recovered');
+    addOut('\nSELFTEST PASSED');
+  } catch (e) { addOut('\nSELFTEST FAILED: ' + e.message); }
+  $('doSelf').disabled = false;
+};
+</script>
+</body>
+</html>
