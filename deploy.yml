@@ -1,0 +1,56 @@
+name: Deploy site.zip to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Unzip site.zip
+        run: |
+          set -euo pipefail
+          test -f site.zip || { echo "site.zip not found in repo root"; exit 1; }
+          rm -rf _site && mkdir _site
+          unzip -q site.zip -d _site
+          # If the zip wraps everything in one top-level folder, flatten it
+          if [ ! -f _site/index.html ] && [ "$(find _site -mindepth 1 -maxdepth 1 | wc -l)" -eq 1 ]; then
+            inner="$(find _site -mindepth 1 -maxdepth 1 -type d)"
+            if [ -n "$inner" ]; then
+              shopt -s dotglob
+              mv "$inner"/* _site/
+              rmdir "$inner"
+            fi
+          fi
+          test -f _site/index.html || { echo "index.html missing from site.zip"; exit 1; }
+          touch _site/.nojekyll
+          echo "Deploying:"; find _site -type f | sort
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
