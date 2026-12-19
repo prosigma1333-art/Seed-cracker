@@ -80,6 +80,7 @@ progress{width:100%;height:14px;margin-top:10px;accent-color:var(--ac)}
   <div class="note" id="resBestNote"></div>
   <button id="copyBest">Copy most likely seed</button><button class="sec" id="copyAll">Copy all candidates</button>
   <div id="resList"></div>
+  <div id="resTie" class="note" style="margin-top:10px"></div>
 </div>
 
 <div class="card"><b>Output</b><pre id="out">Ready.</pre></div>
@@ -153,8 +154,9 @@ function parseCells(text) {
     if (!line) return;
     const p = line.split(/[\s,]+/);
     if (p.length < 3) throw new Error('line ' + (i + 1) + ': need x y z [B|N]');
+    const bad = p.slice(0, 3).find((v) => !/^[+-]?\d+$/.test(v));
+    if (bad !== undefined) throw new Error('line ' + (i + 1) + ': "' + bad + '" is not a whole block coordinate. Decimals are positions, not blocks; use the integer block x y z (negative numbers round DOWN: -6.64 is block -7).');
     const x = parseInt(p[0], 10), y = parseInt(p[1], 10), z = parseInt(p[2], 10);
-    if ([x, y, z].some(Number.isNaN)) throw new Error('line ' + (i + 1) + ': x y z must be integers');
     const b = p.length < 4 || p[3].toUpperCase() === 'B';
     if (p.length >= 4 && !b && p[3].toUpperCase() !== 'N') throw new Error('line ' + (i + 1) + ': 4th column must be B or N');
     const key = x + ',' + y + ',' + z;
@@ -463,7 +465,8 @@ function bitsOf(cells) {
 function info() {
   try {
     const { cells } = getCells(), b = bitsOf(cells), tot = b.fb + b.rb;
-    $('cellInfo').textContent = cells.length + ' cells: ' + b.fn + ' floor (' + b.fb.toFixed(1) + ' bits), ' + b.rn + ' roof (' + b.rb.toFixed(1) + ' bits), total ' + tot.toFixed(1) + ' of 48 needed.';
+    const weak = cells.filter((c) => c.bits() < 1.5).length, fp = Math.pow(2, 48 - tot);
+    $('cellInfo').textContent = (tot < 48 ? 'NOT ENOUGH INFORMATION. ' : '') + (tot >= 48 ? 'Chance of a wrong extra match: ' + (100 * (1 - Math.exp(-fp))).toFixed(fp < 0.0001 ? 5 : 2) + '%. ' : '') + (weak ? weak + ' weak cell(s) (<1.5 bits; y=4 and y=123 are strongest). ' : '') + cells.length + ' cells: ' + b.fn + ' floor (' + b.fb.toFixed(1) + ' bits), ' + b.rn + ' roof (' + b.rb.toFixed(1) + ' bits), total ' + tot.toFixed(1) + ' of 48 needed.';
   } catch (e) { $('cellInfo').textContent = 'Parse problem: ' + e.message; }
 }
 info();
@@ -529,6 +532,23 @@ function rankSeeds(seeds, cells) {
   good.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   return { good: new Set(good), list: good, rejected: bad.length };
 }
+
+/** When several seeds fit, find blocks (floor y=4 / roof y=123, near the user's cells) where they disagree, so one more observation settles it. */
+function tieBreakers(list, cells) {
+  const top = list.slice(0, 6), mk = top.map((s) => { const f0 = factoryF0(s); return [factoryF1(f0, FLOOR_NAME), factoryF1(f0, ROOF_NAME)]; });
+  const cx = Math.round(cells.reduce((a, c) => a + c.x, 0) / cells.length), cz = Math.round(cells.reduce((a, c) => a + c.z, 0) / cells.length);
+  const known = new Set(cells.map((c) => c.x + ',' + c.y + ',' + c.z)), picks = [];
+  for (let R = 6; R <= 96 && picks.length < 5; R += 30) {
+    for (const [roof, y] of [[false, 4], [true, 123]]) for (let x = cx - R; x <= cx + R; x++) for (let z = cz - R; z <= cz + R; z++) {
+      if (known.has(x + ',' + y + ',' + z)) continue;
+      const v = mk.map((k) => isBedrock(roof, y, cellK(k[roof ? 1 : 0], x, y, z)));
+      const yes = v.filter(Boolean).length; if (yes === 0 || yes === v.length) continue;
+      picks.push({ x, y, z, v, score: Math.abs(yes - v.length / 2) + Math.hypot(x - cx, z - cz) / 100 });
+    }
+    picks.sort((a, b) => a.score - b.score); if (picks.length >= 5) break;
+  }
+  return { top, picks: picks.slice(0, 5) };
+}
 function copyText(t, btn) {
   const done = () => { if (!btn) return; const o = btn.dataset.o || (btn.dataset.o = btn.textContent); btn.textContent = 'Copied ✓'; setTimeout(() => { btn.textContent = o; }, 1500); };
   const fallback = () => {
@@ -552,7 +572,7 @@ function showResults(rk, res, tot, thorough) {
   const cover = full ? (thorough ? 'Full search space scanned' : 'Search ended at first confirmed match') : 'Partial search (stopped early)';
   const falseExp = Math.pow(2, 48 - tot);
   $('resSummary').textContent = cover + ' · ' + n + ' candidate' + (n > 1 ? 's' : '') + ' verified against all cells' +
-    (tot < 48 ? ' · only ' + tot.toFixed(1) + ' bits of information, so extra false matches are likely: add more cells' : ' · ~' + falseExp.toFixed(3) + ' false matches expected by chance');
+    (tot < 48 ? ' · only ' + tot.toFixed(1) + ' bits of information, so extra false matches are likely: add more cells' : ' · chance of a wrong extra match ≈ ' + (100 * (1 - Math.exp(-falseExp))).toFixed(falseExp < 0.0001 ? 5 : 2) + '%');
   $('resBestNote').textContent = n === 1
     ? (full && tot >= 48 ? 'Only one seed fits every cell: this is your structure seed (low 48 bits).' : 'Structure seed (low 48 bits). Search was not exhaustive or had few bits, so confirm in-game.')
     : 'Several seeds fit every cell equally. This one is listed first because a small number is the most plausible typed seed; confirm with /seed or a map.';
@@ -563,6 +583,14 @@ function showResults(rk, res, tot, thorough) {
     const bt = document.createElement('button'); bt.className = 'sec'; bt.style.margin = '0'; bt.textContent = 'Copy'; bt.onclick = () => copyText(String(s), bt);
     row.append(code, bt); $('resList').append(row);
   });
+  $('resTie').textContent = '';
+  if (n > 1) {
+    const tb = tieBreakers(L, getCells().cells);
+    $('resTie').textContent = tb.picks.length
+      ? 'Tie-breaker: these seeds give different bedrock at the blocks below. Look at one or two in-game (or add them as cells) and rerun.\n' + tb.picks.map((p) => p.x + ' ' + p.y + ' ' + p.z + '  ->  ' + p.v.map((b, i) => '#' + (i + 1) + ': ' + (b ? 'bedrock' : 'not bedrock')).join(', ')).join('\n')
+      : 'These seeds make identical bedrock across the whole area checked, so no Nether bedrock cell can tell them apart. They are the same for bedrock purposes; the first (smallest) is the most plausible typed seed.';
+    $('resTie').style.whiteSpace = 'pre-wrap';
+  }
   $('copyBest').onclick = () => copyText(String(best), $('copyBest'));
   $('copyAll').onclick = () => copyText(L.map(String).join('\n'), $('copyAll'));
   card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -574,6 +602,7 @@ $('go').onclick = async () => {
     const { cells, warnings } = getCells();
     const b = bitsOf(cells), tot = b.fb + b.rb;
     if (!cells.length) throw new Error('No usable cells.');
+    if (tot < 40) throw new Error('Only ' + tot.toFixed(1) + ' bits of information; at least 48 are needed (about 21 bedrock cells at y=4 / y=123). With this little data the search can take many hours and still returns thousands of false matches. Add more cells.');
     const klFrom = parseInt($('klFrom').value, 10), klTo = Math.min(1 << 24, parseInt($('klTo').value, 10));
     const threads = Math.max(1, parseInt($('threads').value, 10) || 1);
     const roof = b.fn === 0 || (b.rn > 0 && b.rb > b.fb);
