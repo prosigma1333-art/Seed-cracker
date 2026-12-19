@@ -52,6 +52,7 @@ progress{width:100%;height:14px;margin-top:10px;accent-color:var(--ac)}
     <div><label>KL to (advanced)</label><input id="klTo" type="number" value="16777216" max="16777216"></div>
   </div>
   <p class="note">A full search covers 2²⁴ key halves and now takes well under a minute on a typical multi-core machine (WebAssembly SIMD kernel, ~3.5× faster than before) (and stops early once a match is certain). You need at least ~48 bits of information (about 21 bedrock cells at y=4/y=123); the page tells you how many bits your cells carry.</p>
+  <label style="display:flex;gap:8px;align-items:flex-start;margin:10px 0 0;color:var(--fg)"><input type="checkbox" id="thorough" checked style="width:auto;margin-top:3px"><span><b>Thorough mode</b> (recommended): always scans the whole search space and re-verifies every candidate against all your cells, so no second matching seed can be missed. Untick for a faster run that stops at the first match once you have 54+ bits.</span></label>
   <button id="go">Start cracking</button><button class="sec" id="stop" disabled>Stop</button>
   <progress id="prog" value="0" max="1" class="hide"></progress>
   <div class="note" id="progTxt"></div>
@@ -70,6 +71,15 @@ progress{width:100%;height:14px;margin-top:10px;accent-color:var(--ac)}
 <div class="card hide" id="p-selftest">
   <p class="note">Simulates a world, generates 12 floor and 12 roof bedrock cells, then searches a small window around the true key to confirm the cracker recovers the seed.</p>
   <button id="doSelf">Run self-test</button>
+</div>
+
+<div class="card hide" id="resCard">
+  <b>Result</b>
+  <div class="note" id="resSummary"></div>
+  <div id="resBest" style="font:700 22px/1.3 ui-monospace,Menlo,Consolas,monospace;word-break:break-all;margin:8px 0 2px"></div>
+  <div class="note" id="resBestNote"></div>
+  <button id="copyBest">Copy most likely seed</button><button class="sec" id="copyAll">Copy all candidates</button>
+  <div id="resList"></div>
 </div>
 
 <div class="card"><b>Output</b><pre id="out">Ready.</pre></div>
@@ -298,7 +308,7 @@ function scan(S, klBlock, klFrom, klTo) {
 }
 
 // ---- WebAssembly SIMD scan kernel: same math as scan(), 4 candidates per step, branch-free pre-filter. Falls back to scan() if unsupported. ----
-const WASM_B64 = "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";
+const WASM_B64 = "AGFzbQEAAAABDAFgB39/f39/f38BfwMEAwAAAAUDAQAQByAEA21lbQIABHNjYW4AAAVzY2FuNQABB3NjYW41eDIAAgqaIAObBwIHfwh7Qf///wf9ESETQe3Mswf9ESEUQQAoAgD9ESEVIAIgAyAGbGr9EUEA/REgBv0cASAGQQJs/RwCIAZBA2z9HAP9rgEhDiAGQQRs/REhD0GA4AAoAgAhBwJAA0AgAyABTg0BIAdBBGogBEoNASAVIA4gE/1O/VEhEP0M/////////////////////yERQQEhCAJAA0AgCCAFSg0BQYDAACAIQQZ0aiEJIAn9AAQQIBQgCf0ABAAgEP1R/bUB/a4BIAn9AAQg/bEBIBP9TiESIBEgEiAJ/QAEMP0+/U4hESAIQQFqIQgMAAsLIBH9UwRAIANBAGogAUggEf0bAEEAR3EEQCAQ/RsAIQ1BASEMIAVBAWohCgJAA0AgCiAATg0BQYAQIApBAnRqKAIAQe3MswcgCkECdCgCACANc2xqQYAgIApBAnRqKAIAa0H///8HcSELIAtBgDAgCkECdGooAgBLBEBBACEMDAILIApBAWohCgwACwsgDARAQYCAASAHQQJ0aiANNgIAIAdBAWohBwsLIANBAWogAUggEf0bAUEAR3EEQCAQ/RsBIQ1BASEMIAVBAWohCgJAA0AgCiAATg0BQYAQIApBAnRqKAIAQe3MswcgCkECdCgCACANc2xqQYAgIApBAnRqKAIAa0H///8HcSELIAtBgDAgCkECdGooAgBLBEBBACEMDAILIApBAWohCgwACwsgDARAQYCAASAHQQJ0aiANNgIAIAdBAWohBwsLIANBAmogAUggEf0bAkEAR3EEQCAQ/RsCIQ1BASEMIAVBAWohCgJAA0AgCiAATg0BQYAQIApBAnRqKAIAQe3MswcgCkECdCgCACANc2xqQYAgIApBAnRqKAIAa0H///8HcSELIAtBgDAgCkECdGooAgBLBEBBACEMDAILIApBAWohCgwACwsgDARAQYCAASAHQQJ0aiANNgIAIAdBAWohBwsLIANBA2ogAUggEf0bA0EAR3EEQCAQ/RsDIQ1BASEMIAVBAWohCgJAA0AgCiAATg0BQYAQIApBAnRqKAIAQe3MswcgCkECdCgCACANc2xqQYAgIApBAnRqKAIAa0H///8HcSEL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";
 let WK = null;
 function initWasm() {
   if (WK !== null) return WK;
@@ -307,7 +317,7 @@ function initWasm() {
     const bin = Uint8Array.from(atob(WASM_B64), (c) => c.charCodeAt(0));
     if (!WebAssembly.validate(bin)) return (WK = false);   // no SIMD support in this browser
     const inst = new WebAssembly.Instance(new WebAssembly.Module(bin), {});
-    WK = { scan: inst.exports.scan, scan5: inst.exports.scan5, i32: new Int32Array(inst.exports.mem.buffer) };
+    WK = { scan: inst.exports.scan, scan5: inst.exports.scan5, scan5x2: inst.exports.scan5x2, i32: new Int32Array(inst.exports.mem.buffer) };
   } catch (e) { WK = false; }
   return WK;
 }
@@ -316,7 +326,7 @@ function scanWasm(S, klBlock, klFrom, klTo, W) {
   const { n, gH, loW, wW, cb } = S, m = W.i32, K = Math.min(n - 1, 5), w0 = wW[0], ali = AL_INV | 0;
   for (let i = 0; i < n; i++) { m[i] = gH[i]; m[512 + i] = cb[i]; m[1024 + i] = loW[i]; m[1536 + i] = wW[i] - 1; }
   for (let k = 1; k <= K; k++) { const o = (8192 + k * 64) >> 2; m.fill(gH[k], o, o + 4); m.fill(cb[k], o + 4, o + 8); m.fill(loW[k], o + 8, o + 12); m.fill(wW[k] - 1, o + 12, o + 16); }
-  const y0 = Math.imul(ali, (loW[0] - cb[0]) | 0) & MASK24, fn = K === 5 ? W.scan5 : W.scan;
+  const y0 = Math.imul(ali, (loW[0] - cb[0]) | 0) & MASK24, fn = K === 5 ? W.scan5x2 : W.scan;
   let t = 0; m[3072] = 0;
   while (t < w0) {
     t = fn(n, w0, y0, t, WCAP, K, ali);
@@ -508,6 +518,56 @@ function runSearch(cells, roof, klFrom, klTo, threads, onProgress, stopFirst) {
   });
 }
 
+
+// ---- ranking, verification, copy ----
+/** Re-verify every candidate with the slow BigInt forward model (independent of the fast search path) and rank them.
+ *  Ranking: all verified candidates match every cell equally well, so order by plausibility as a *typed* seed:
+ *  a small number is far more likely to have been typed by a person than a random 48-bit value to be small by chance. */
+function rankSeeds(seeds, cells) {
+  const good = [], bad = [];
+  for (const s of seeds) (matches(s, cells) ? good : bad).push(s);
+  good.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return { good: new Set(good), list: good, rejected: bad.length };
+}
+function copyText(t, btn) {
+  const done = () => { if (!btn) return; const o = btn.dataset.o || (btn.dataset.o = btn.textContent); btn.textContent = 'Copied ✓'; setTimeout(() => { btn.textContent = o; }, 1500); };
+  const fallback = () => {
+    const ta = document.createElement('textarea'); ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); done(); } catch (e) { } ta.remove();
+  };
+  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(t).then(done, fallback); else fallback();
+}
+function showResults(rk, res, tot, thorough) {
+  const card = $('resCard'); card.classList.remove('hide');
+  const L = rk.list, n = L.length, full = !res.aborted;
+  if (!n) {
+    $('resBest').textContent = 'No matching seed';
+    $('resBestNote').textContent = 'Check the coordinates and B/N flags, or the world may be modified.';
+    $('resSummary').textContent = full ? 'Full search space covered.' : 'Search stopped early.';
+    $('resList').innerHTML = ''; $('copyBest').disabled = true; $('copyAll').disabled = true; return;
+  }
+  $('copyBest').disabled = false; $('copyAll').disabled = false;
+  const best = L[0];
+  $('resBest').textContent = String(best);
+  const cover = full ? (thorough ? 'Full search space scanned' : 'Search ended at first confirmed match') : 'Partial search (stopped early)';
+  const falseExp = Math.pow(2, 48 - tot);
+  $('resSummary').textContent = cover + ' · ' + n + ' candidate' + (n > 1 ? 's' : '') + ' verified against all cells' +
+    (tot < 48 ? ' · only ' + tot.toFixed(1) + ' bits of information, so extra false matches are likely: add more cells' : ' · ~' + falseExp.toFixed(3) + ' false matches expected by chance');
+  $('resBestNote').textContent = n === 1
+    ? (full && tot >= 48 ? 'Only one seed fits every cell: this is your structure seed (low 48 bits).' : 'Structure seed (low 48 bits). Search was not exhaustive or had few bits, so confirm in-game.')
+    : 'Several seeds fit every cell equally. This one is listed first because a small number is the most plausible typed seed; confirm with /seed or a map.';
+  $('resList').innerHTML = '';
+  L.slice(0, 50).forEach((s, i) => {
+    const row = document.createElement('div'); row.style.cssText = 'display:flex;gap:8px;align-items:center;margin-top:8px';
+    const code = document.createElement('code'); code.style.cssText = 'flex:1;word-break:break-all'; code.textContent = (i + 1) + '. ' + s + (i === 0 ? '  (most likely)' : '');
+    const bt = document.createElement('button'); bt.className = 'sec'; bt.style.margin = '0'; bt.textContent = 'Copy'; bt.onclick = () => copyText(String(s), bt);
+    row.append(code, bt); $('resList').append(row);
+  });
+  $('copyBest').onclick = () => copyText(String(best), $('copyBest'));
+  $('copyAll').onclick = () => copyText(L.map(String).join('\n'), $('copyAll'));
+  card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
 // ---- crack ----
 $('go').onclick = async () => {
   try {
@@ -524,14 +584,18 @@ $('go').onclick = async () => {
                         : 'Expected number of false matches: about ' + Math.pow(2, 48 - tot).toFixed(4));
     lines.push('Searching the ' + (roof ? 'roof' : 'floor') + ' (' + surf.length + ' cells), ~' + ((klTo - klFrom) * lead).toExponential(2) + ' inner steps, ' + threads + ' threads.');
     out(lines.join('\n'));
+    $('resCard').classList.add('hide');
     $('go').disabled = true; $('stop').disabled = false; $('prog').classList.remove('hide');
     const res = await runSearch(cells, roof, klFrom, klTo, threads, (f, el, h, s) => {
       $('prog').value = f;
       $('progTxt').textContent = (f * 100).toFixed(2) + '%  elapsed ' + fmt(el) + '  eta ' + (f > 0 ? fmt(el / f - el) : '?') + '  key hits ' + h + '  seeds ' + s;
-    }, tot >= 54);
+    }, !$('thorough').checked && tot >= 54);
     $('go').disabled = false; $('stop').disabled = true;
-    if (res.aborted) { addOut('\nStopped. Seeds found so far: ' + res.seeds.size); if (res.seeds.size) addOut(describeSeeds(res.seeds)); }
-    else addOut('\n' + describeSeeds(res.seeds));
+    const rk = rankSeeds(res.seeds, cells);
+    if (res.aborted) addOut('\nStopped early: only part of the search space was covered, so this list may be incomplete.');
+    addOut('\n' + (rk.good.size ? describeSeeds(rk.good) : describeSeeds(new Set())));
+    if (rk.rejected) addOut('\n' + rk.rejected + ' candidate(s) failed independent re-verification and were discarded.');
+    showResults(rk, res, tot, !!$('thorough').checked);
   } catch (e) { out('Error: ' + e.message); $('go').disabled = false; $('stop').disabled = true; }
 };
 $('stop').onclick = () => { if (pool) pool.stop(); };

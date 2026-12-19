@@ -10,3 +10,5 @@ Use floor y 1–4 and roof y 123–126 (y=4 and y=123 are the most informative).
 
 
 **Performance:** the browser tool uses a WebAssembly SIMD scan kernel (falls back to plain JS on browsers without SIMD), about 3.5x faster than the pure-JS loop with identical results.
+
+**Thorough mode** (default) scans the whole search space and re-verifies every candidate with an independent forward model; results are ranked and can be copied with one tap.
